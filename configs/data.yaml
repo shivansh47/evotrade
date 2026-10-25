@@ -1,0 +1,8 @@
+# Data Configuration
+raw_data_path: "data/raw/nse_data.csv"
+processed_data_path: "data/processed/"
+symbols: ["RELIANCE", "TCS", "HDFCBANK"]
+# Only keep 'EQ' series
+series_filter: "EQ"
+# Calendar for gaps
+market_calendar: "NSE"

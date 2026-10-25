@@ -1,0 +1,7 @@
+# Walk-Forward Configuration
+train_window_years: 3
+val_window_months: 3
+test_window_months: 3
+slide_window_months: 3
+warm_start: false # True for warm-start, False for cold-start retraining
+seed: 42

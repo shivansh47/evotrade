@@ -53,3 +53,28 @@ examples/training_logs/
 # Pipenv
 Pipfile
 Pipfile.lock
+
+# Virtual environment (project-specific)
+.venv/
+
+# Data (large processed parquet/csv — coworkers regenerate their own)
+data/
+*.parquet
+
+# TensorBoard logs (huge, regenerated per run)
+ppo_tensorboard/
+ppo_tensorboard_v2/
+*.tfevents*
+events.out.tfevents*
+
+# Saved RL models (binary, retrained per run)
+*.zip
+*.hdf5
+*.pth
+agents_test/
+
+# Temp/debug scratch files
+out.txt
+err.txt
+*.log
+

@@ -152,11 +152,20 @@ class BSH(TensorTradeActionScheme):
     def get_orders(self, action: int, portfolio: 'Portfolio') -> 'Order':
         order = None
 
-        if abs(action - self.action) > 0:
-            src = self.cash if self.action == 0 else self.asset
-            tgt = self.asset if self.action == 0 else self.cash
+        if action != self.action:
+            if action == 0:  # Hold: keep current position, no trade needed
+                self.action = action
+                return []
+
+            # Trade direction is determined by the TARGET action:
+            #   1 = Buy  (cash -> asset)
+            #   2 = Sell (asset -> cash)
+            src = self.cash if action == 1 else self.asset
+            tgt = self.asset if action == 1 else self.cash
 
             if src.balance == 0:  # We need to check, regardless of the proposed order, if we have balance in 'src'
+                # Record intent so we're not permanently stuck out of the market.
+                self.action = action
                 return []  # Otherwise just return an empty order list
 
             order = proportion_order(portfolio, src, tgt, 1.0)

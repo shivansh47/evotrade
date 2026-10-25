@@ -9,26 +9,15 @@ from tensortrade.feed.core import Stream, DataFeed
 import math
 
 
-class TensorTradeRewardScheme(RewardScheme):
-    """An abstract base class for reward schemes for the default environment.
+class TensorTradeRewardScheme:
+    """A base class for reward schemes for the default environment.
     """
 
     def reward(self, env: 'TradingEnv') -> float:
         return self.get_reward(env.action_scheme.portfolio)
 
-    @abstractmethod
     def get_reward(self, portfolio) -> float:
         """Gets the reward associated with current step of the episode.
-
-        Parameters
-        ----------
-        portfolio : `Portfolio`
-            The portfolio associated with the `TensorTradeActionScheme`.
-
-        Returns
-        -------
-        float
-            The reward for the current step of the episode.
         """
         raise NotImplementedError()
 
@@ -156,18 +145,11 @@ class RiskAdjustedReturns(TensorTradeRewardScheme):
 
         return (expected_return - self._risk_free_rate + 1e-9) / (downside_std + 1e-9)
 
+    def on_action(self, action: int) -> None:
+        pass
+
     def get_reward(self, portfolio: 'Portfolio') -> float:
         """Computes the reward corresponding to the selected risk-adjusted return metric.
-
-        Parameters
-        ----------
-        portfolio : `Portfolio`
-            The current portfolio being used by the environment.
-
-        Returns
-        -------
-        float
-            The reward corresponding to the selected risk-adjusted return metric.
         """
         net_worths = [nw['net_worth'] for nw in portfolio.performance.values()][-(self._window_size + 1):]
         returns = pd.Series(net_worths).pct_change().dropna()
@@ -216,6 +198,65 @@ class PBR(TensorTradeRewardScheme):
         self.position = -1
         self.feed.reset()
 
+
+class EvoTradeReward:
+    """
+    EvoTrade Reward: Differential Sharpe Ratio minus Drawdown Penalty.
+    Based on Moody & Saffell (2001) for incremental Sharpe calculation.
+    Formula: reward = diff_sharpe - lambda * drawdown
+    """
+
+    def __init__(self, lambda_drawdown: float = 0.1, ema_eta: float = 0.01, clip_value: float = 1.0):
+        super().__init__()
+        self.lambda_drawdown = lambda_drawdown
+        self.ema_eta = ema_eta
+        self.clip_value = clip_value
+
+        # EMAs for Differential Sharpe
+        self.ema_ret = 0.0
+        self.ema_ret_sq = 0.0
+        self.peak_net_worth = None
+
+    def reward(self, env: 'TradingEnv') -> float:
+        return self.get_reward(env.action_scheme.portfolio)
+
+    def get_reward(self, portfolio: 'Portfolio') -> float:
+        performance = list(portfolio.performance.values())
+        if len(performance) < 2:
+            return 0.0
+
+        current_nw = performance[-1]['net_worth']
+        prev_nw = performance[-2]['net_worth']
+
+        # 2. Compute Return
+        ret = (current_nw / prev_nw) - 1.0
+
+        # 3. Update Differential Sharpe EMAs (Moody & Saffell)
+        # eta is the smoothing factor
+        self.ema_ret = (1 - self.ema_eta) * self.ema_ret + self.ema_eta * ret
+        self.ema_ret_sq = (1 - self.ema_eta) * self.ema_ret_sq + self.ema_eta * (ret ** 2)
+
+        # Differential Sharpe Calculation
+        # Avoid division by zero or negative variance
+        variance = max(self.ema_ret_sq - (self.ema_ret ** 2), 1e-9)
+        diff_sharpe = (self.ema_eta * ret / np.sqrt(variance)) if variance > 0 else 0.0
+
+        # Clip to avoid blow-ups early in episode
+        diff_sharpe = np.clip(diff_sharpe, -self.clip_value, self.clip_value)
+
+        # 4. Drawdown Penalty
+        if self.peak_net_worth is None or current_nw > self.peak_net_worth:
+            self.peak_net_worth = current_nw
+
+        drawdown = (self.peak_net_worth - current_nw) / (self.peak_net_worth + 1e-9)
+
+        # Final Reward
+        return diff_sharpe - (self.lambda_drawdown * drawdown)
+
+    def reset(self) -> None:
+        self.ema_ret = 0.0
+        self.ema_ret_sq = 0.0
+        self.peak_net_worth = None
 
 class AdvancedPBR(TensorTradeRewardScheme):
     """An advanced reward scheme combining PBR with trading penalties and hold bonuses.
@@ -332,7 +373,7 @@ _registry = {
     'simple': SimpleProfit,
     'risk-adjusted': RiskAdjustedReturns,
     'pbr': PBR,
-    'advanced-pbr': AdvancedPBR,
+    'evotrade': EvoTradeReward,
 }
 
 
