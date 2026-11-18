@@ -148,7 +148,7 @@ def train_ppo_professional(
     test_start,
     test_end,
     config_path='configs/env.yaml',
-    seed=None,
+    seed=42,
     total_timesteps=1000000,
 ):
     print(f"🚀 Starting PPO Run for {symbol}")
@@ -188,7 +188,7 @@ def train_ppo_professional(
         env,
         verbose=1,
         learning_rate=0.0001,
-        ent_coef=0.01,
+        ent_coef=0.02,
         tensorboard_log="./ppo_tensorboard/",
         seed=seed,  # None => different random seed every run
     )
@@ -292,6 +292,6 @@ if __name__ == "__main__":
         val_end="2022-12-31",
         test_start="2023-01-01",
         test_end="2024-12-31",
-        seed=None,            # random seed each run (remove fixed seed)
-        total_timesteps=1000000,
+        seed=None,            # random seed each run for exploration
+        total_timesteps=2000000,
     )
