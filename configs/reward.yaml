@@ -1,6 +1,5 @@
-# Reward Configuration
-# EvoTrade Reward: Differential Sharpe - lambda * Drawdown
-lambda_drawdown: 0.1 # Lower drawdown fear to allow more trading
-ema_eta: 0.01 # Learning rate for differential sharpe EMAs
-clip_value: 1.0 # Clip differential sharpe in early steps
-baseline_reward: "raw_return" # For ablation studies
+lambda_drawdown: 0.2
+ema_eta: 0.01
+clip_value: 1.0
+baseline_reward: raw_return
+sell_bonus: 0.005

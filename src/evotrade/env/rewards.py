@@ -20,6 +20,7 @@ class EvoTradeReward(RewardScheme):
         self.lambda_dd = self.cfg.get('lambda_drawdown', 0.1)
         self.eta = self.cfg.get('ema_eta', 0.01)
         self.clip = self.cfg.get('clip_value', 1.0)
+        self.sell_bonus = self.cfg.get('sell_bonus', 0.001)
 
         # State for Differential Sharpe
         self.A = 0.0 # EMA of returns
@@ -74,13 +75,16 @@ class EvoTradeReward(RewardScheme):
         # Penalty for holding (action 0 = Hold) to break passive deadlock
         hold_penalty = 0.0
         trade_bonus = 0.0
+        sell_bonus = 0.0
         if self.last_action == 0:
             hold_penalty = 0.001 # Small penalty for being passive
+        elif self.last_action == 2:
+            sell_bonus = self.sell_bonus # Bonus for selling into strength
         elif self.last_action is not None:
             trade_bonus = 0.002 # Reward for actually trading
 
         # Reward scaling: multiply by 10 to make profit signals stronger than the "safe" hold signal
-        return float((diff_sharpe - (self.lambda_dd * drawdown) + peak_bonus - hold_penalty + trade_bonus) * 10.0)
+        return float((diff_sharpe - (self.lambda_dd * drawdown) + peak_bonus - hold_penalty + trade_bonus + sell_bonus) * 10.0)
 
     def reset(self) -> None:
         self.A = 0.0

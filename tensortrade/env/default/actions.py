@@ -6,6 +6,7 @@ from typing import Union, List, Any
 from gymnasium.spaces import Space, Discrete
 
 from tensortrade.core import Clock
+from tensortrade.core.exceptions import InvalidOrderQuantity
 from tensortrade.env.generic import ActionScheme, TradingEnv
 from tensortrade.oms.instruments import ExchangePair
 from tensortrade.oms.orders import (
@@ -168,7 +169,13 @@ class BSH(TensorTradeActionScheme):
                 self.action = action
                 return []  # Otherwise just return an empty order list
 
-            order = proportion_order(portfolio, src, tgt, 1.0)
+            try:
+                order = proportion_order(portfolio, src, tgt, 0.25)  # 25% position size for lower drawdown
+            except InvalidOrderQuantity:
+                # Quantity quantized to zero (e.g., too little cash for even 1 share).
+                # Record intent so we're not permanently stuck, but skip this trade.
+                self.action = action
+                return []
             self.action = action
 
         for listener in self.listeners:

@@ -151,10 +151,10 @@ def train_ppo_professional(
     seed=42,
     total_timesteps=1000000,
 ):
-    print(f"🚀 Starting PPO Run for {symbol}")
-    print(f"   Train: {train_start} → {train_end}")
-    print(f"   Val:   {val_start} → {val_end}")
-    print(f"   Test:  {test_start} → {test_end}")
+    print(f"Starting PPO Run for {symbol}")
+    print(f"   Train: {train_start} -> {train_end}")
+    print(f"   Val:   {val_start} -> {val_end}")
+    print(f"   Test:  {test_start} -> {test_end}")
 
     with open(config_path, 'r') as f:
         cfg = yaml.safe_load(f)
@@ -187,8 +187,12 @@ def train_ppo_professional(
         "MlpPolicy",
         env,
         verbose=1,
-        learning_rate=0.0001,
-        ent_coef=0.02,
+        learning_rate=0.00003,   # Lower LR for stable Sharpe-focused learning
+        ent_coef=0.05,           # High entropy: force exploration into Sell/Hold
+        n_steps=4096,            # Longer rollouts for better return estimates
+        batch_size=256,          # Larger batches for stable gradient updates
+        n_epochs=4,              # Fewer epochs to avoid overfitting to batch
+        clip_range=0.1,          # Conservative policy updates
         tensorboard_log="./ppo_tensorboard/",
         seed=seed,  # None => different random seed every run
     )
@@ -251,9 +255,9 @@ def train_ppo_professional(
     entry = {
         "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "symbol": symbol,
-        "train": f"{train_start} → {train_end}",
-        "val": f"{val_start} → {val_end}",
-        "test": f"{test_start} → {test_end}",
+        "train": f"{train_start} -> {train_end}",
+        "val": f"{val_start} -> {val_end}",
+        "test": f"{test_start} -> {test_end}",
         "worth": test_metrics["final_worth"],
         "pnl": test_metrics["pnl"],
         "sharpe": test_metrics["sharpe"],
@@ -270,9 +274,9 @@ def train_ppo_professional(
     print("PPO TRAINING REPORT")
     print("=" * 40)
     print(f"Stock:        {symbol}")
-    print(f"Train:        {train_start} → {train_end}")
-    print(f"Val:          {val_start} → {val_end}")
-    print(f"Test:         {test_start} → {test_end}")
+    print(f"Train:        {train_start} -> {train_end}")
+    print(f"Val:          {val_start} -> {val_end}")
+    print(f"Test:         {test_start} -> {test_end}")
     print(f"Final Worth:  {test_metrics['final_worth']:.2f} INR")
     print(f"Total P&L:    {test_metrics['pnl']:.2f} INR")
     print(f"Sharpe:       {test_metrics['sharpe']:.2f}")
