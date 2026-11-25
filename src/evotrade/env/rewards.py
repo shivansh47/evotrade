@@ -2,10 +2,11 @@ import numpy as np
 import yaml
 from tensortrade.env.default.rewards import RewardScheme
 
+
 class EvoTradeReward(RewardScheme):
     """
     Custom Reward Scheme for EvoTrade.
-    Formula: Reward = Differential Sharpe Ratio - (lambda * Drawdown)
+    Formula: Reward = Differential Sharpe Ratio - (lambda * Drawdown) - (turnover_cost * Turnover)
     """
     registered_name = "evotrade"
 
@@ -21,20 +22,41 @@ class EvoTradeReward(RewardScheme):
         self.eta = self.cfg.get('ema_eta', 0.01)
         self.clip = self.cfg.get('clip_value', 1.0)
         self.sell_bonus = self.cfg.get('sell_bonus', 0.001)
+        self.turnover_cost = self.cfg.get('turnover_cost', 0.001)
 
         # State for Differential Sharpe
-        self.A = 0.0 # EMA of returns
-        self.B = 0.0 # EMA of squared returns
+        self.A = 0.0
+        self.B = 0.0
 
         # State for Drawdown
         self.peak_net_worth = -np.inf
         self.prev_nw = None
-        self.last_action = None # Track action for hold penalty
+
+        # Action tracking
+        self.last_action = None
+        self.last_target_weights = None  # {symbol: weight} from previous step
 
     def reward(self, env) -> float:
-        return self.get_reward(env.action_scheme.portfolio)
+        # --- Compute Turnover from target weight changes ---
+        turnover = 0.0
+        current_target_weights = None
 
-    def get_reward(self, portfolio) -> float:
+        # Get target weights from action scheme if available (multi-stock continuous)
+        if hasattr(env.action_scheme, 'last_target_weights'):
+            current_target_weights = env.action_scheme.last_target_weights
+
+        if self.last_target_weights is not None and current_target_weights is not None:
+            for sym in self.last_target_weights:
+                turnover += abs(current_target_weights.get(sym, 0.0) -
+                                self.last_target_weights.get(sym, 0.0))
+
+        # Store for next step
+        self.last_target_weights = current_target_weights
+
+        # Call base reward computation
+        return self.get_reward(env.action_scheme.portfolio, turnover=turnover)
+
+    def get_reward(self, portfolio, turnover=0.0) -> float:
         current_nw = portfolio.net_worth
 
         # Handle first step
@@ -61,36 +83,42 @@ class EvoTradeReward(RewardScheme):
 
         # 4. Drawdown Penalty
         if current_nw > self.peak_net_worth:
-            # New Peak Bonus: reward agent for breaking previous records
-            # This encourages "winning" behavior over "safe" behavior
             bonus = (current_nw - self.peak_net_worth) / (self.peak_net_worth + 1e-9)
             self.peak_net_worth = current_nw
-            peak_bonus = bonus * 5.0 # Scale bonus to be attractive
+            peak_bonus = bonus * 5.0
         else:
             peak_bonus = 0.0
 
         drawdown = (self.peak_net_worth - current_nw) / (self.peak_net_worth + 1e-9)
 
-        # --- Force Trade Logic ---
-        # Penalty for holding (action 0 = Hold) to break passive deadlock
+        # 5. Turnover Penalty (discourages excessive rebalancing)
+        turnover_penalty = self.turnover_cost * turnover
+
+        # --- Action-based bonuses/penalties ---
         hold_penalty = 0.0
         trade_bonus = 0.0
         sell_bonus = 0.0
-        if self.last_action == 0:
-            hold_penalty = 0.001 # Small penalty for being passive
-        elif self.last_action == 2:
-            sell_bonus = self.sell_bonus # Bonus for selling into strength
-        elif self.last_action is not None:
-            trade_bonus = 0.002 # Reward for actually trading
+        if self.last_action is not None:
+            if isinstance(self.last_action, np.ndarray):
+                # Continuous action: no discrete hold/buy/sell bonuses
+                pass
+            elif self.last_action == 0:
+                hold_penalty = 0.001
+            elif self.last_action == 2:
+                sell_bonus = self.sell_bonus
+            else:
+                trade_bonus = 0.002
 
-        # Reward scaling: multiply by 10 to make profit signals stronger than the "safe" hold signal
-        return float((diff_sharpe - (self.lambda_dd * drawdown) + peak_bonus - hold_penalty + trade_bonus + sell_bonus) * 10.0)
+        return float((diff_sharpe - (self.lambda_dd * drawdown) - turnover_penalty +
+                      peak_bonus - hold_penalty + trade_bonus + sell_bonus) * 10.0)
 
     def reset(self) -> None:
         self.A = 0.0
         self.B = 0.0
         self.peak_net_worth = -np.inf
         self.prev_nw = None
+        self.last_action = None
+        self.last_target_weights = None
 
     def on_action(self, action):
         self.last_action = action

@@ -1,9 +1,11 @@
 import logging
 from abc import abstractmethod
+from decimal import Decimal
 from itertools import product
 from typing import Union, List, Any
 
-from gymnasium.spaces import Space, Discrete
+from gymnasium.spaces import Box, Discrete, Space
+import numpy as np
 
 from tensortrade.core import Clock
 from tensortrade.core.exceptions import InvalidOrderQuantity
@@ -19,7 +21,7 @@ from tensortrade.oms.orders import (
     TradeSide,
     TradeType
 )
-from tensortrade.oms.wallets import Portfolio
+from tensortrade.oms.wallets import Portfolio, Wallet
 
 
 class TensorTradeActionScheme(ActionScheme):
@@ -414,10 +416,214 @@ class ManagedRiskOrders(TensorTradeActionScheme):
         return [order]
 
 
+class TargetWeightActionScheme(TensorTradeActionScheme):
+    """
+    Continuous target-weight action scheme for multi-stock portfolio allocation.
+
+    Action space: Box(low=-1, high=1, shape=(n_stocks,))
+    Each value in [-1, 1] is converted to a target weight via softmax-like
+    normalization (negative values clip to 0 weight). The scheme rebalances
+    the portfolio to match target weights on every step.
+
+    Parameters
+    ----------
+    cash : `Wallet`
+        The base currency wallet (INR).
+    assets : `Dict[str, Wallet]`
+        Mapping of stock symbol -> Wallet for each tradable asset.
+    min_trade_pct : float
+        Minimum trade size as % of net worth to avoid micro-trades.
+    """
+
+    registered_name = "target-weight"
+
+    def __init__(self, cash: 'Wallet', assets: dict, min_trade_pct: float = 0.01):
+        super().__init__()
+        self.cash = cash
+        self.assets = assets  # {symbol: Wallet}
+        self.symbols = list(assets.keys())
+        self.n_stocks = len(assets)
+        self.min_trade_pct = min_trade_pct
+        self.listeners = []
+        self.last_target_weights = {sym: 0.0 for sym in self.symbols}
+
+    @property
+    def action_space(self):
+        return Box(low=-1.0, high=1.0, shape=(self.n_stocks,), dtype=np.float32)
+
+    def attach(self, listener):
+        self.listeners += [listener]
+        return self
+
+    def _portfolio_net_worth(self, portfolio: 'Portfolio') -> float:
+        """Current portfolio net worth in base currency."""
+        return float(portfolio.net_worth) if portfolio.net_worth else self.cash.balance.as_float()
+
+    def _current_weights(self, portfolio: 'Portfolio', current_prices: dict) -> dict:
+        """Current portfolio weight per stock (asset value / net worth)."""
+        nw = self._portfolio_net_worth(portfolio)
+        if nw <= 0:
+            return {sym: 0.0 for sym in self.symbols}
+        weights = {}
+        for sym, wallet in self.assets.items():
+            price = current_prices.get(sym, 1.0)
+            asset_value = wallet.balance.as_float() * price
+            weights[sym] = asset_value / nw
+        return weights
+
+    def _target_weights_from_action(self, action: np.ndarray) -> dict:
+        """Convert Box action in [-1, 1] to target weights summing to <= 1.
+
+        Negative actions => 0 weight (do not hold that stock).
+        Positive actions => proportional weight.
+        Residual weight stays in cash.
+        """
+        # Clip negative to 0 (no shorting)
+        clipped = np.clip(action, 0.0, 1.0)
+        total = float(clipped.sum())
+        if total <= 0:
+            return {sym: 0.0 for sym in self.symbols}
+        weights = {}
+        for i, sym in enumerate(self.symbols):
+            weights[sym] = float(clipped[i] / total)
+        return weights
+
+    def _rebalance_orders(self, portfolio: 'Portfolio',
+                          target_weights: dict,
+                          current_weights: dict,
+                          current_prices: dict,
+                          exchange_pairs: dict) -> list:
+        """Generate buy/sell orders to move from current to target weights."""
+        nw = self._portfolio_net_worth(portfolio)
+        if nw <= 0:
+            return []
+
+        orders = []
+
+        for sym in self.symbols:
+            target_w = target_weights.get(sym, 0.0)
+            current_w = current_weights.get(sym, 0.0)
+            diff_w = target_w - current_w
+
+            if abs(diff_w) < self.min_trade_pct:
+                continue  # Skip micro-trades
+
+            wallet = self.assets[sym]
+            price = current_prices.get(sym, 1.0)
+            exchange_pair = exchange_pairs.get(sym)
+
+            if diff_w > 0:
+                # Need to BUY: cash -> asset
+                target_cash_value = nw * target_w
+                max_buy_value = self.cash.balance.as_float()  # Available cash
+                buy_value = min(target_cash_value - wallet.balance.as_float() * price, max_buy_value)
+                if buy_value <= 0:
+                    continue
+                buy_value_inr = buy_value  # Quantity in INR (base instrument)
+                if buy_value_inr <= 0:
+                    continue
+
+                from tensortrade.oms.orders import Order
+                from tensortrade.oms.instruments import Quantity
+                pair = self.cash.instrument / wallet.instrument  # INR/ASSET
+                ep = ExchangePair(wallet.exchange, pair)
+                qty = Quantity(self.cash.instrument, buy_value_inr)
+                order = Order(
+                    step=portfolio.clock.step,
+                    side=TradeSide.BUY,
+                    trade_type=__import__('tensortrade.oms.orders', fromlist=['TradeType']).TradeType.MARKET,
+                    exchange_pair=ep,
+                    quantity=qty,
+                    price=Decimal(str(price)),
+                    portfolio=portfolio
+                )
+                orders.append(order)
+
+            elif diff_w < 0:
+                # Need to SELL: asset -> cash
+                current_asset_value = wallet.balance.as_float() * price
+                sell_value = min(abs(diff_w) * nw, current_asset_value)
+                if sell_value <= 0:
+                    continue
+                sell_qty = sell_value / price
+                if sell_qty <= 0:
+                    continue
+
+                from tensortrade.oms.orders import Order
+                from tensortrade.oms.instruments import Quantity
+                pair = self.cash.instrument / wallet.instrument  # INR/ASSET
+                ep = ExchangePair(wallet.exchange, pair)
+                qty = Quantity(wallet.instrument, sell_qty)
+                order = Order(
+                    step=portfolio.clock.step,
+                    side=TradeSide.SELL,
+                    trade_type=__import__('tensortrade.oms.orders', fromlist=['TradeType']).TradeType.MARKET,
+                    exchange_pair=ep,
+                    quantity=qty,
+                    price=Decimal(str(price)),
+                    portfolio=portfolio
+                )
+                orders.append(order)
+
+        return orders
+
+    def get_orders(self, action: np.ndarray, portfolio: 'Portfolio') -> list:
+        """
+        Convert continuous action to rebalancing orders.
+
+        Parameters
+        ----------
+        action : `np.ndarray`
+            Box action in [-1, 1] per stock.
+        portfolio : `Portfolio`
+            Current portfolio.
+
+        Returns
+        -------
+        list of `Order`
+        """
+        if action is None or len(action) != self.n_stocks:
+            return []
+
+        target_weights = self._target_weights_from_action(action)
+
+        # Get current prices from exchange pairs
+        current_prices = {}
+        exchange_pairs = {}
+        for sym in self.symbols:
+            wallet = self.assets[sym]
+            # Find exchange pair for this symbol
+            for ep in portfolio.exchange_pairs:
+                if ep.pair.base == wallet.instrument or ep.pair.quote == wallet.instrument:
+                    exchange_pairs[sym] = ep
+                    current_prices[sym] = float(ep.price)
+                    break
+
+        current_weights = self._current_weights(portfolio, current_prices)
+
+        # Store for reward turnover calculation
+        self.last_target_weights = target_weights
+
+        orders = self._rebalance_orders(
+            portfolio, target_weights, current_weights,
+            current_prices, exchange_pairs
+        )
+
+        for listener in self.listeners:
+            listener.on_action(action)
+
+        return orders
+
+    def reset(self):
+        super().reset()
+        self.last_target_weights = {sym: 0.0 for sym in self.symbols}
+
+
 _registry = {
     'bsh': BSH,
     'simple': SimpleOrders,
     'managed-risk': ManagedRiskOrders,
+    'target-weight': TargetWeightActionScheme,
 }
 
 

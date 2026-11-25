@@ -3,3 +3,4 @@ ema_eta: 0.01
 clip_value: 1.0
 baseline_reward: raw_return
 sell_bonus: 0.005
+turnover_cost: 0.001
