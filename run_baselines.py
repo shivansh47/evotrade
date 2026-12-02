@@ -42,6 +42,11 @@ BASELINE_CONFIG = {
     "initial_cash": 10000,
     "commission_pct": 0.001,
     "window_size": 60,
+    "max_allowed_loss": 0.3,
+    "precision_inr": 5,
+    "precision_stock": 4,
+    "processed_data_path": "data/processed/processed_nse.parquet",
+    "min_trade_pct": 0.01,
 }
 
 
@@ -163,7 +168,9 @@ def run_equal_weight_rebalanced(symbols, start_date, end_date, cfg, rebalance_mo
 def run_ppo_agent(symbols, start_date, end_date, cfg, model_path=None):
     """
     Run trained PPO agent on test period.
+    Returns None if no saved model exists (skip PPO in baseline comparison).
     """
+    from stable_baselines3 import PPO
     df = pd.read_parquet(cfg.get('processed_data_path', 'data/processed/processed_nse.parquet'))
     df = df[(df['symbol'].isin(symbols)) &
             (df['date'] >= pd.to_datetime(start_date).tz_localize('UTC')) &
@@ -179,27 +186,13 @@ def run_ppo_agent(symbols, start_date, end_date, cfg, model_path=None):
     feed = build_feed(df, cfg, symbols)
     env = TensorTradeGymWrapper(tt_env, feed)
 
-    # Load model if path provided, else train fresh
-    if model_path and os.path.exists(model_path):
-        from stable_baselines3 import PPO
+    # Load saved model only (no fresh training - walkforward handles OOS training)
+    if model_path and (os.path.exists(model_path) or os.path.exists(model_path + ".zip")):
         model = PPO.load(model_path, env=env)
     else:
-        # Quick training on this same period (not ideal but works for demo)
-        from src.evotrade.agents.train_ppo import train_ppo_professional
-        train_ppo_professional(
-            symbols=symbols,
-            train_start=start_date,
-            train_end=end_date,
-            val_start=start_date,
-            val_end=end_date,
-            test_start=start_date,
-            test_end=end_date,
-            config_path='configs/env.yaml',
-            seed=42,
-            total_timesteps=100000,
-        )
-        model_path = f"ppo_{','.join(symbols).replace(',', '_')}_model"
-        model = PPO.load(model_path, env=env)
+        print(f"  No saved PPO model found at {model_path}")
+        print(f"  Skipping PPO baseline - use walkforward_history.md for OOS PPO results")
+        return None, None, None
 
     obs, _ = env.reset()
     done = False
@@ -299,21 +292,21 @@ def run_baseline_comparison():
     # --- 3. PPO Agent ---
     print("\n[3/3] Running PPO Agent...")
     model_path = f"ppo_{symbols_str.replace(',', '_')}_model"
-    if not os.path.exists(model_path):
-        print(f"  Model {model_path} not found. Training fresh PPO on test period...")
-        print("  (Note: This is not a fair OOS test - for real evaluation use walkforward_history.md)")
     ppo_worth, ppo_dates, ppo_shares = run_ppo_agent(symbols, cfg['start_date'], cfg['end_date'], cfg, model_path)
-    ppo_sharpe, ppo_dd, ppo_ret = compute_metrics(ppo_worth)
-    results["PPO Agent"] = {
-        "start": ppo_worth[0], "end": ppo_worth[-1],
-        "sharpe": ppo_sharpe, "dd": ppo_dd, "ret": ppo_ret
-    }
-    append_baseline_log({
-        "strategy": "PPO Agent",
-        "start": ppo_worth[0], "end": ppo_worth[-1],
-        "sharpe": ppo_sharpe, "dd": ppo_dd, "ret": ppo_ret
-    })
-    print(f"  End Worth: {ppo_worth[-1]:.2f} | Return: {ppo_ret:.2f}% | Sharpe: {ppo_sharpe:.2f} | Max DD: {ppo_dd:.2%}")
+    if ppo_worth is not None:
+        ppo_sharpe, ppo_dd, ppo_ret = compute_metrics(ppo_worth)
+        results["PPO Agent"] = {
+            "start": ppo_worth[0], "end": ppo_worth[-1],
+            "sharpe": ppo_sharpe, "dd": ppo_dd, "ret": ppo_ret
+        }
+        append_baseline_log({
+            "strategy": "PPO Agent",
+            "start": ppo_worth[0], "end": ppo_worth[-1],
+            "sharpe": ppo_sharpe, "dd": ppo_dd, "ret": ppo_ret
+        })
+        print(f"  End Worth: {ppo_worth[-1]:.2f} | Return: {ppo_ret:.2f}% | Sharpe: {ppo_sharpe:.2f} | Max DD: {ppo_dd:.2%}")
+    else:
+        print("  PPO Agent skipped - no saved model. Use walkforward_history.md for OOS PPO results.")
 
     # --- Summary ---
     print("\n" + "=" * 70)
